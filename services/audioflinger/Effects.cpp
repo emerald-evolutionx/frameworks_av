@@ -2976,25 +2976,10 @@ static const effect_uuid_t SL_IID_DAP_ = { 0x46d279d9, 0x9be7, 0x453d, 0x9d7c,
                                          { 0xef, 0x93, 0x7f, 0x67, 0x55, 0x87 } };
 const effect_uuid_t * const SL_IID_DAP = &SL_IID_DAP_;
 
-// Dolby Atmos SW
-static const effect_uuid_t SL_IID_DAP_SW_ = // 9d4921da-8225-4f29-aefa-39537a04bcaa
-{ 0x9d4921da, 0x8225, 0x4f29, 0xaefa, {0x39, 0x53, 0x7a, 0x04, 0xbc, 0xaa} };
-const effect_uuid_t * const SL_IID_DAP_SW = &SL_IID_DAP_SW_;
-
-// Dolby Atmos offload (type fa81dbde-588b-11ed-9b6a-0242ac120002)
-static const effect_uuid_t SL_IID_DAP_OFFLOAD_ =
-{ 0xfa81dbde, 0x588b, 0x11ed, 0x9b6a, {0x02, 0x42, 0xac, 0x12, 0x00, 0x02} };
-const effect_uuid_t * const SL_IID_DAP_OFFLOAD = &SL_IID_DAP_OFFLOAD_;
-
-// ViperFx
-static const effect_uuid_t SL_V4A_RE_ = // 90380da3-8536-4744-a6a3-5731970e640f
-{ 0x90380da3, 0x8536, 0x4744, 0xa6a3, {0x57, 0x31, 0x97, 0x0e, 0x64, 0x0f} };
-const effect_uuid_t * const SL_V4A_RE = &SL_V4A_RE_;
-
-// AxionFx
-static const effect_uuid_t SL_AXFX_ = // f35cb927-a887-4f3d-847f-770634486d53
-{ 0xf35cb927, 0xa887, 0x4f3d, 0x847f, {0x77, 0x06, 0x34, 0x48, 0x6d, 0x53} };
-const effect_uuid_t * const SL_AXFX = &SL_AXFX_;
+// Dolby Atmos implementation: on the AIDL effect HAL its type is the generic extension type
+static const effect_uuid_t EFFECT_UUID_DAP_ = { 0x9d4921da, 0x8225, 0x4f29, 0xaefa,
+                                              { 0x39, 0x53, 0x7a, 0x04, 0xbc, 0xaa } };
+const effect_uuid_t * const EFFECT_UUID_DAP = &EFFECT_UUID_DAP_;
 
 /* static */
 bool EffectChain::isEffectEligibleForBtNrecSuspend_l(const effect_uuid_t* type) {
@@ -3016,10 +3001,7 @@ bool EffectChain::isEffectEligibleForSuspend(const effect_descriptor_t& desc)
           (memcmp(&desc.type, SL_IID_VISUALIZATION, sizeof(effect_uuid_t)) == 0) ||
           (memcmp(&desc.type, SL_IID_VOLUME, sizeof(effect_uuid_t)) == 0) ||
           (memcmp(&desc.type, SL_IID_DAP, sizeof(effect_uuid_t)) == 0) ||
-          (memcmp(&desc.type, SL_IID_DAP_SW, sizeof(effect_uuid_t)) == 0) ||
-          (memcmp(&desc.type, SL_IID_DAP_OFFLOAD, sizeof(effect_uuid_t)) == 0) ||
-          (memcmp(&desc.type, SL_V4A_RE, sizeof(effect_uuid_t)) == 0) ||
-          (memcmp(&desc.type, SL_AXFX, sizeof(effect_uuid_t)) == 0) ||
+          (memcmp(&desc.uuid, EFFECT_UUID_DAP, sizeof(effect_uuid_t)) == 0) ||
           (memcmp(&desc.type, SL_IID_DYNAMICSPROCESSING, sizeof(effect_uuid_t)) == 0)))) {
         return false;
     }
@@ -3098,7 +3080,7 @@ bool EffectChain::isNonOffloadableEnabled_l() const
     return false;
 }
 
-void EffectChain::setThread(const sp<IAfThreadBase>& thread, bool spatialized)
+void EffectChain::setThread(const sp<IAfThreadBase>& thread)
 {
     if (thread != nullptr) {
         mStrategy = thread->getStrategyForStream(AUDIO_STREAM_MUSIC, /* uid= */ 0);
@@ -3107,7 +3089,6 @@ void EffectChain::setThread(const sp<IAfThreadBase>& thread, bool spatialized)
                 thread->frameCount();
     }
     audio_utils::lock_guard _l(mutex());
-    mSpatialized = spatialized;
     mEffectCallback->setThread(thread);
 }
 
@@ -3295,6 +3276,7 @@ uint32_t EffectChain::EffectCallback::sampleRate() const {
 
 audio_channel_mask_t EffectChain::EffectCallback::inChannelMask(int id) const
 NO_THREAD_SAFETY_ANALYSIS
+// calling function 'hasAudioSession_l' requires holding mutex 'ThreadBase_Mutex' exclusively
 // calling function 'isFirstEffect_l' requires holding mutex 'EffectChain_Mutex' exclusively
 {
     const sp<IAfThreadBase> t = thread().promote();
@@ -3316,7 +3298,12 @@ NO_THREAD_SAFETY_ANALYSIS
                 return t->channelMask();
             }
         } else if (!audio_is_global_session(c->sessionId())) {
-            return c->isSpatialized() ? t->mixerChannelMask() : t->channelMask();
+            if ((t->hasAudioSession_l(c->sessionId())
+                    & IAfThreadBase::SPATIALIZED_SESSION) != 0) {
+                return t->mixerChannelMask();
+            } else {
+                return t->channelMask();
+            }
         } else {
             return t->channelMask();
         }
@@ -3330,6 +3317,8 @@ uint32_t EffectChain::EffectCallback::inChannelCount(int id) const {
 }
 
 audio_channel_mask_t EffectChain::EffectCallback::outChannelMask() const
+NO_THREAD_SAFETY_ANALYSIS
+// calling function 'hasAudioSession_l' requires holding mutex 'ThreadBase_Mutex' exclusively
 {
     const sp<IAfThreadBase> t = thread().promote();
     if (t == nullptr) {
@@ -3342,7 +3331,12 @@ audio_channel_mask_t EffectChain::EffectCallback::outChannelMask() const
 
     if (mThreadType == IAfThreadBase::SPATIALIZER) {
         if (!audio_is_global_session(c->sessionId())) {
-            return c->isSpatialized() ? t->mixerChannelMask() : t->channelMask();
+            if ((t->hasAudioSession_l(c->sessionId())
+                    & IAfThreadBase::SPATIALIZED_SESSION) != 0) {
+                return t->mixerChannelMask();
+            } else {
+                return t->channelMask();
+            }
         } else {
             return (c->sessionId() == AUDIO_SESSION_OUTPUT_MIX) ? t->mixerChannelMask()
                                                                 : t->channelMask();
