@@ -3080,7 +3080,15 @@ bool EffectChain::isNonOffloadableEnabled_l() const
     return false;
 }
 
-void EffectChain::setThread(const sp<IAfThreadBase>& thread)
+// исправление EffectChain::setThread - добавлен отсутствующий spatialized,
+// который ожидал линкер. в ином случае ninja упадет на ошибке
+// undefined symbol: _ZN7android11EffectChain9setThreadERKNS_2spINS_13IAfThreadBaseEEEb
+
+// fixed EffectChain::SetThread - added missing spatialized parameter,
+// which was expected by linker. otherwise ninja will fail with an error
+// undefined symbol: _ZN7android11EffectChain9setThreadERKNS_2spINS_13IAfThreadBaseEEEb
+
+void EffectChain::setThread(const sp<IAfThreadBase>& thread, bool spatialized)
 {
     if (thread != nullptr) {
         mStrategy = thread->getStrategyForStream(AUDIO_STREAM_MUSIC, /* uid= */ 0);
@@ -3090,6 +3098,7 @@ void EffectChain::setThread(const sp<IAfThreadBase>& thread)
     }
     audio_utils::lock_guard _l(mutex());
     mEffectCallback->setThread(thread);
+    mSpatialized = spatialized;
 }
 
 void EffectChain::checkOutputFlagCompatibility(audio_output_flags_t *flags) const
